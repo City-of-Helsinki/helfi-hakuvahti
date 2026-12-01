@@ -25,6 +25,7 @@ Adds a new subscription. At least one of `email` or `sms` is required.
 - `query` must be empty or start with `/` (not `//` or `/\`) or `?`, at most 2048 characters. Notification links resolve it against the site's base URL.
 - `search_description` is at most 999 characters. It is shown as plain text in emails and SMS.
 - `email` is at most 254 characters; quoted local parts (`"x"@example.com`) are not accepted.
+- `elastic_query` is run against the site's Elasticsearch proxy before the subscription is saved. Returns `400` if Elasticsearch rejects the query, and `502` if the proxy cannot be used (redirect, connection failure, timeout, error status other than 400, or a response that is not JSON).
 - `user_data_in_atv` (optional, truthy number): when set, `query`, `search_description`, and `elastic_query` are stored in ATV instead of MongoDB.
 - A phone number can be submitted on any site, but SMS delivery is gated by `enableSms`. When `enableSms` is `false` the confirmation SMS is suppressed and `hav:populate-queue` queues no SMS for the site; subscriptions created during that period never become `sms_confirmed`, so flipping `enableSms` on later does not deliver to them — only already SMS-confirmed subscriptions resume.
 

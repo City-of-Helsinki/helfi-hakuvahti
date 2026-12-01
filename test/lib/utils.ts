@@ -8,6 +8,14 @@ import { SubscriptionStatus } from '../../src/types/subscription.ts';
 
 export const base64 = (str: string) => Buffer.from(str).toString('base64');
 
+const describeEvent = (event: Sentry.ErrorEvent): string =>
+  event.exception?.values
+    ? [...event.exception.values]
+        .reverse()
+        .map((value) => `${value.type}: ${value.value}`)
+        .join(' <- ')
+    : `${event.level}: ${event.message}`;
+
 /**
  * Records what the code reports to Sentry, without sending anything. It
  * initializes the SDK, so call it once per test file.
@@ -35,14 +43,17 @@ export const captureSentryEvents = () => {
     async take(): Promise<string[]> {
       await Sentry.flush(1000);
 
-      return events.splice(0).map((event) =>
-        event.exception?.values
-          ? [...event.exception.values]
-              .reverse()
-              .map((value) => `${value.type}: ${value.value}`)
-              .join(' <- ')
-          : `${event.level}: ${event.message}`,
-      );
+      return events.splice(0).map(describeEvent);
+    },
+
+    async takeGrouping(): Promise<{ reported: string; fingerprint?: string[]; tags?: Sentry.ErrorEvent['tags'] }[]> {
+      await Sentry.flush(1000);
+
+      return events.splice(0).map((event) => ({
+        reported: describeEvent(event),
+        fingerprint: event.fingerprint,
+        tags: event.tags,
+      }));
     },
   };
 };
