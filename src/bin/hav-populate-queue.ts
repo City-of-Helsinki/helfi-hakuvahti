@@ -33,6 +33,9 @@ const processSubscriptions = async (
     expiryEmailsQueued: 0,
     newResultsEmailsQueued: 0,
     smsQueued: 0,
+    elasticProxyFailures: 0,
+    elasticQueriesRejected: 0,
+    elasticQueriesSkipped: 0,
   };
 
   const processor = new SubscriptionProcessor({
@@ -81,6 +84,9 @@ const processSubscriptions = async (
     console.log(`Expiry emails queued: ${stats.expiryEmailsQueued}`);
     console.log(`New results emails queued: ${stats.newResultsEmailsQueued}`);
     console.log(`SMS queued: ${stats.smsQueued}`);
+    console.log(`Elasticsearch proxy failures: ${stats.elasticProxyFailures}`);
+    console.log(`Elasticsearch queries rejected: ${stats.elasticQueriesRejected}`);
+    console.log(`Elasticsearch queries skipped: ${stats.elasticQueriesSkipped}`);
     if (isDryRun) {
       console.log('\n[DRY RUN] No changes were made to the database');
     }
@@ -94,7 +100,8 @@ const processSubscriptions = async (
   }
 
   if (!isDryRun) {
-    Sentry.captureCheckIn({ checkInId, monitorSlug: 'hav-populate-queue', status: 'ok' });
+    const status = stats.elasticProxyFailures > 0 ? 'error' : 'ok';
+    Sentry.captureCheckIn({ checkInId, monitorSlug: 'hav-populate-queue', status });
   }
 };
 
