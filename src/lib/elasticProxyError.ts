@@ -10,10 +10,6 @@ export class ElasticProxyError extends Error {
     this.kind = kind;
     this.status = status;
   }
-
-  get isProxyFailure(): boolean {
-    return this.kind !== 'rejected';
-  }
 }
 
 export const elasticProxyCaptureContext = (error: ElasticProxyError, siteId: string) => ({

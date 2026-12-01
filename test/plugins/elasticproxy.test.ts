@@ -71,7 +71,6 @@ describe('queryElasticProxy', () => {
     );
     assert.strictEqual(error.kind, 'redirect');
     assert.strictEqual(error.status, 302);
-    assert.strictEqual(error.isProxyFailure, true);
   });
 
   test('reports a rejected query with the reason Elasticsearch gives', async () => {
@@ -82,7 +81,6 @@ describe('queryElasticProxy', () => {
       `Elasticsearch proxy ${baseUrl}/rejected/_search responded 400: {"error":{"type":"parsing_exception","reason":"unknown query [bogus]"}}`,
     );
     assert.strictEqual(error.kind, 'rejected');
-    assert.strictEqual(error.isProxyFailure, false);
   });
 
   test('leaves an HTML error page out of the message', async () => {
@@ -90,7 +88,6 @@ describe('queryElasticProxy', () => {
 
     assert.strictEqual(error.message, `Elasticsearch proxy ${baseUrl}/error-page/_search responded 503`);
     assert.strictEqual(error.kind, 'http-error');
-    assert.strictEqual(error.isProxyFailure, true);
   });
 
   test('reports a response that is not JSON', async () => {

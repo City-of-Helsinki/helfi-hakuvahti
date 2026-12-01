@@ -313,7 +313,7 @@ export class SubscriptionProcessor {
             extra: { subscription_id: subscription._id.toString() },
           };
 
-          if (!error.isProxyFailure) {
+          if (error.kind === 'rejected') {
             consecutiveProxyFailures = 0;
             stats.elasticQueriesRejected++;
             console.error(`Query ${elasticQuery} for ${subscription._id} failed:`, error);

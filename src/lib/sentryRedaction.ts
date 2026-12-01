@@ -15,12 +15,12 @@ export const redactSubscriberData = (event: ErrorEvent): ErrorEvent => {
     return event;
   }
 
-  if (typeof data !== 'object' || data === null || !SUBSCRIBER_FIELDS.some((field) => field in data)) {
-    return event;
+  if (typeof data === 'object' && data !== null) {
+    for (const field of SUBSCRIBER_FIELDS) {
+      delete (data as Record<string, unknown>)[field];
+    }
+    event.request.data = JSON.stringify(data);
   }
-
-  const redacted = Object.fromEntries(Object.entries(data).filter(([key]) => !SUBSCRIBER_FIELDS.includes(key)));
-  event.request.data = JSON.stringify(redacted);
 
   return event;
 };

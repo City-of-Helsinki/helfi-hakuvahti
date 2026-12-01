@@ -46,7 +46,7 @@ const validateElasticQueryHook = async (request: FastifyRequest, fastify: Fastif
       isValid: true,
     };
   } catch (error) {
-    if (error instanceof ElasticProxyError && error.isProxyFailure) {
+    if (error instanceof ElasticProxyError && error.kind !== 'rejected') {
       const siteId = String((request.body as Partial<SubscriptionRequestType>).site_id);
       fastify.log.error({ err: error }, 'Elasticsearch proxy unavailable during query validation');
       Sentry.captureException(error, elasticProxyCaptureContext(error, siteId));
