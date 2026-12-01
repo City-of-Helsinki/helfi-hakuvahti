@@ -53,7 +53,8 @@ const validateElasticQueryHook = async (request: FastifyRequest, fastify: Fastif
 
       request.elasticQueryValidation = {
         isValid: false,
-        proxyFailure: true,
+        statusCode: 502,
+        error: 'Search service unavailable. Subscription not added.',
       };
       return;
     }
@@ -66,7 +67,8 @@ const validateElasticQueryHook = async (request: FastifyRequest, fastify: Fastif
 
     request.elasticQueryValidation = {
       isValid: false,
-      error: errorMessage,
+      statusCode: 400,
+      error: `Invalid elastic_query: ${errorMessage || 'Query validation failed'}`,
     };
   }
 };
@@ -79,10 +81,6 @@ export default fp<ValidateElasticQueryPluginOptions>(async (fastify, _opts) => {
 
 declare module 'fastify' {
   export interface FastifyRequest {
-    elasticQueryValidation?: {
-      isValid: boolean;
-      error?: string;
-      proxyFailure?: boolean;
-    };
+    elasticQueryValidation?: { isValid: true } | { isValid: false; statusCode: 400 | 502; error: string };
   }
 }

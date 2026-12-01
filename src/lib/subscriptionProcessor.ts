@@ -285,12 +285,12 @@ export class SubscriptionProcessor {
 
         if (!resolvedElasticQuery) {
           console.error(`Subscription ${subscription._id} has no elastic_query`);
-          return Promise.resolve();
+          return;
         }
 
         if (consecutiveProxyFailures >= MAX_CONSECUTIVE_PROXY_FAILURES) {
           stats.elasticQueriesSkipped++;
-          return Promise.resolve();
+          return;
         }
 
         const elasticQuery = Buffer.from(resolvedElasticQuery, 'base64').toString('utf-8');
@@ -318,7 +318,7 @@ export class SubscriptionProcessor {
             stats.elasticQueriesRejected++;
             console.error(`Query ${elasticQuery} for ${subscription._id} failed:`, error);
             Sentry.captureException(error, captureContext);
-            return Promise.resolve();
+            return;
           }
 
           stats.elasticProxyFailures++;
@@ -341,7 +341,7 @@ export class SubscriptionProcessor {
               fingerprint: ['elastic-proxy', siteConfig.id, 'breaker'],
             });
           }
-          return Promise.resolve();
+          return;
         }
 
         // No new hits
