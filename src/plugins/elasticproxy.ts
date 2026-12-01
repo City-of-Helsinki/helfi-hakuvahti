@@ -22,6 +22,7 @@ const requestFailed = (url: string, error: unknown): ElasticProxyError =>
 
 const errorResponse = async (url: string, response: Response): Promise<ElasticProxyError> => {
   const { status } = response;
+  const body = await response.text().catch(() => '');
 
   if (status >= 300 && status < 400) {
     const location = response.headers.get('location') ?? 'unknown location';
@@ -36,7 +37,6 @@ const errorResponse = async (url: string, response: Response): Promise<ElasticPr
   let message = `Elasticsearch proxy ${url} responded ${status}`;
 
   if (response.headers.get('content-type')?.includes('application/json')) {
-    const body = await response.text().catch(() => '');
     message += `: ${body.slice(0, MAX_ERROR_BODY_LENGTH)}`;
   }
 

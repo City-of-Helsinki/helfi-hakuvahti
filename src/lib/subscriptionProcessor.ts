@@ -323,7 +323,7 @@ export class SubscriptionProcessor {
 
           stats.elasticProxyFailures++;
           consecutiveProxyFailures++;
-          console.error(`Elasticsearch query for ${subscription._id} failed: ${error.message}`);
+          console.error(`Elasticsearch query for ${subscription._id} failed:`, error);
 
           if (!proxyFailureReported) {
             proxyFailureReported = true;
