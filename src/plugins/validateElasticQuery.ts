@@ -1,5 +1,7 @@
+import * as Sentry from '@sentry/node';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
+import { ElasticProxyError, elasticProxyCaptureContext } from '../lib/elasticProxyError.ts';
 import { SiteConfigurationLoader } from '../lib/siteConfigurationLoader.ts';
 import type { SubscriptionRequestType } from '../types/subscription.ts';
 
@@ -44,8 +46,23 @@ const validateElasticQueryHook = async (request: FastifyRequest, fastify: Fastif
       isValid: true,
     };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error validating Elastic query';
-    fastify.log.error({ error: errorMessage }, 'Elastic query validation failed');
+    if (error instanceof ElasticProxyError && error.isProxyFailure) {
+      const siteId = String((request.body as Partial<SubscriptionRequestType>).site_id);
+      fastify.log.error({ err: error }, 'Elasticsearch proxy unavailable during query validation');
+      Sentry.captureException(error, elasticProxyCaptureContext(error, siteId));
+
+      request.elasticQueryValidation = {
+        isValid: false,
+        proxyFailure: true,
+      };
+      return;
+    }
+
+    let errorMessage = error instanceof Error ? error.message : 'Unknown error validating Elastic query';
+    if (error instanceof ElasticProxyError) {
+      errorMessage = 'Elasticsearch rejected the query';
+    }
+    fastify.log.error({ err: error }, 'Elastic query validation failed');
 
     request.elasticQueryValidation = {
       isValid: false,
@@ -65,6 +82,7 @@ declare module 'fastify' {
     elasticQueryValidation?: {
       isValid: boolean;
       error?: string;
+      proxyFailure?: boolean;
     };
   }
 }

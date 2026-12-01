@@ -125,6 +125,13 @@ const subscription: FastifyPluginAsync = async (fastify: FastifyInstance, _opts:
       // Check if elastic query validation failed.
       // These checks are run in a plugin that writes
       // results to request globals.
+      if (request.elasticQueryValidation?.proxyFailure) {
+        return reply
+          .code(502)
+          .header('Content-Type', 'application/json; charset=utf-8')
+          .send({ error: 'Search service unavailable. Subscription not added.' });
+      }
+
       if (request.elasticQueryValidation && !request.elasticQueryValidation.isValid) {
         return reply
           .code(400)

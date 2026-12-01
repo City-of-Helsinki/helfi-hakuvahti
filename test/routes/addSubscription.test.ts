@@ -13,6 +13,12 @@ function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
+const rejectedQueryResponse = (): Response =>
+  new Response('{"error":{"type":"parsing_exception","reason":"unknown query [bogus]"}}', {
+    status: 400,
+    headers: { 'Content-Type': 'application/json' },
+  });
+
 const validPayload = {
   email: 'test@example.com',
   elastic_query: Buffer.from('{"query":{"match_all":{}}}').toString('base64'),
@@ -323,24 +329,16 @@ describe('/subscription plugin failures', () => {
     assert.deepStrictEqual(await sentry.take(), ['Error: ATV request failed <- Error: ATV service unavailable']);
   });
 
-  test('handles Elasticsearch validation failure', async (t) => {
-    // Mock ATV to succeed, Elasticsearch to fail
-    mock.method(globalThis, 'fetch', async (url: string) => {
-      if (url.includes('/v1/documents/')) {
-        return jsonResponse({
-          id: 'mock-atv-document-id',
-          draft: 'false',
-          tos_function_id: 'test',
-          tos_record_id: 'test',
-        });
-      }
+  test('rejects a query that Elasticsearch rejects', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
       if (url.includes('_search')) {
-        throw new Error('Elasticsearch query failed');
+        return rejectedQueryResponse();
       }
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
     const app = await build(t);
+    await sentry.take();
 
     const res = await app.inject({
       method: 'POST',
@@ -351,7 +349,37 @@ describe('/subscription plugin failures', () => {
 
     assert.strictEqual(res.statusCode, 400);
     const body = JSON.parse(res.body);
-    assert.ok(body.error.includes('elastic_query'));
+    assert.strictEqual(body.error, 'Invalid elastic_query: Elasticsearch rejected the query');
+    assert.deepStrictEqual(await sentry.take(), []);
+  });
+
+  test('does not add the subscription when the Elasticsearch proxy is unavailable', async (t) => {
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      if (url.includes('_search')) {
+        throw new TypeError('fetch failed');
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const app = await build(t);
+    await sentry.take();
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/subscription',
+      headers: { Authorization: 'api-key test' },
+      payload: validPayload,
+    });
+
+    assert.strictEqual(res.statusCode, 502);
+    assert.deepStrictEqual(JSON.parse(res.body), { error: 'Search service unavailable. Subscription not added.' });
+    const [{ reported, fingerprint, tags }] = await sentry.takeGrouping();
+    assert.match(
+      reported,
+      /^ElasticProxyError: Elasticsearch proxy \S+\/_search request failed <- TypeError: fetch failed$/,
+    );
+    assert.deepStrictEqual(fingerprint, ['elastic-proxy', 'rekry', 'network']);
+    assert.deepStrictEqual(tags, { site_id: 'rekry', elastic_proxy_error: 'network' });
   });
 
   test('validates the Elasticsearch query when the URL has a query string or encoding', async (t) => {
@@ -360,7 +388,7 @@ describe('/subscription plugin failures', () => {
         return jsonResponse({ id: 'mock-atv-document-id' });
       }
       if (url.includes('_search')) {
-        throw new Error('Elasticsearch query failed');
+        return rejectedQueryResponse();
       }
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
