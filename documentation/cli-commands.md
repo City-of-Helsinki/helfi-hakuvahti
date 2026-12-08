@@ -24,6 +24,12 @@ npm run hav:populate-queue -- --site=rekry --dry-run
 - `--site=<sitename>` — process only the specified site (omit to process all)
 - `--dry-run` — read-only preview; no writes to MongoDB or ATV
 
+**Elasticsearch failures:**
+- A query that Elasticsearch rejects (HTTP 400) is reported to Sentry for each subscription, with the query in the log.
+- Any other failure means the site's proxy cannot be used. The first one per site is reported to Sentry. After 5 in a row, the searches of the site's remaining subscriptions are skipped for this run (expiry notifications and the ATV `delete_after` sync still run) and one more event says so.
+- A failed or skipped search leaves `last_checked` as it was, so the next successful run finds the hits.
+- The summary lists proxy failures, rejected queries and skipped searches. Any proxy failure reports the `hav-populate-queue` Sentry cron check-in as `error`.
+
 **OpenShift Crontab Examples:**
 
 ```yaml

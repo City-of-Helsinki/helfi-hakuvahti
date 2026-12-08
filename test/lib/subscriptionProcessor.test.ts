@@ -2,7 +2,12 @@ import * as assert from 'node:assert';
 import { after, before, beforeEach, describe, mock, test } from 'node:test';
 import { type Db, MongoClient, MongoServerError } from 'mongodb';
 import type { ATV } from '../../src/lib/atv.ts';
-import { type ProcessingStats, SubscriptionProcessor } from '../../src/lib/subscriptionProcessor.ts';
+import { ElasticProxyError } from '../../src/lib/elasticProxyError.ts';
+import {
+  MAX_CONSECUTIVE_PROXY_FAILURES,
+  type ProcessingStats,
+  SubscriptionProcessor,
+} from '../../src/lib/subscriptionProcessor.ts';
 import { base64, captureSentryEvents, createSiteConfig, createSubscription, emptyElasticResponse } from './utils.ts';
 
 const createStats = (): ProcessingStats => ({
@@ -11,7 +16,22 @@ const createStats = (): ProcessingStats => ({
   expiryEmailsQueued: 0,
   newResultsEmailsQueued: 0,
   smsQueued: 0,
+  elasticProxyFailures: 0,
+  elasticQueriesRejected: 0,
+  elasticQueriesSkipped: 0,
 });
+
+const PROXY_URL = 'https://elastic.example.com/_search';
+
+const redirected = () =>
+  new ElasticProxyError(
+    `Elasticsearch proxy ${PROXY_URL} responded 302 (redirect to https://kopio.hel.fi/_search)`,
+    'redirect',
+    302,
+  );
+
+const rejected = () =>
+  new ElasticProxyError(`Elasticsearch proxy ${PROXY_URL} responded 400: parsing_exception`, 'rejected', 400);
 
 /** What Cosmos DB answers when the request unit budget is used up. */
 const TOO_MANY_REQUESTS = 'Error=16500, RetryAfterMs=292, TooManyRequests (429)';
@@ -410,6 +430,169 @@ describe('SubscriptionProcessor', () => {
     const second = await db.collection('subscription').findOne({ _id: subs[1]._id });
     assert.strictEqual(second?.last_checked, lastChecked);
     assert.deepStrictEqual(await sentry.take(), [`MongoServerError: ${TOO_MANY_REQUESTS}`]);
+  });
+
+  test('reports a proxy failure once and skips the rest of the site after repeated failures', async () => {
+    const db = mongoClient.db();
+    const lastChecked = Math.floor(Date.now() / 1000) - 3600;
+    const subs = Array.from({ length: MAX_CONSECUTIVE_PROXY_FAILURES + 2 }, () =>
+      createSubscription({ last_checked: lastChecked }),
+    );
+    await db.collection('subscription').insertMany(subs);
+    queryElasticProxy.mock.mockImplementation(async () => {
+      throw redirected();
+    });
+
+    const stats = createStats();
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+    assert.strictEqual(queryElasticProxy.mock.callCount(), MAX_CONSECUTIVE_PROXY_FAILURES);
+    assert.strictEqual(stats.elasticProxyFailures, MAX_CONSECUTIVE_PROXY_FAILURES);
+    assert.strictEqual(stats.elasticQueriesSkipped, 2);
+    assert.deepStrictEqual(await sentry.take(), [
+      `ElasticProxyError: ${redirected().message}`,
+      `error: Elasticsearch proxy failed ${MAX_CONSECUTIVE_PROXY_FAILURES} times in a row for site test-site, skipping its remaining searches in this run`,
+    ]);
+    const unchanged = await db.collection('subscription').countDocuments({ last_checked: lastChecked });
+    assert.strictEqual(unchanged, subs.length, 'Hits are looked for again on the next run');
+  });
+
+  test('queues expiry email for a subscription whose search is skipped', async () => {
+    const db = mongoClient.db();
+    const createdDate = new Date();
+    createdDate.setDate(createdDate.getDate() - 80);
+    const failing = Array.from({ length: MAX_CONSECUTIVE_PROXY_FAILURES }, () => createSubscription());
+    const expiringQuery = JSON.stringify({ query: { term: { expiring: true } } });
+    const expiring = createSubscription({
+      created: createdDate,
+      delete_after: new Date(createdDate.getTime() + 90 * 24 * 60 * 60 * 1000),
+      elastic_query: base64(expiringQuery),
+    });
+    await db.collection('subscription').insertMany([...failing, expiring]);
+    queryElasticProxy.mock.mockImplementation(async () => {
+      throw redirected();
+    });
+
+    const stats = createStats();
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+    const queried = queryElasticProxy.mock.calls.map((call) => call.arguments[1]);
+    assert.ok(!queried.includes(expiringQuery), 'The search of the expiring subscription is skipped');
+    assert.strictEqual(stats.elasticQueriesSkipped, 1);
+    assert.strictEqual(stats.expiryEmailsQueued, 1);
+    const updated = await db.collection('subscription').findOne({ _id: expiring._id });
+    assert.strictEqual(updated?.expiry_notification_sent, 1);
+  });
+
+  test('groups proxy failures in Sentry by site and kind', async () => {
+    const db = mongoClient.db();
+    await db
+      .collection('subscription')
+      .insertMany(Array.from({ length: MAX_CONSECUTIVE_PROXY_FAILURES }, () => createSubscription()));
+    queryElasticProxy.mock.mockImplementation(async () => {
+      throw redirected();
+    });
+
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), createStats(), false);
+
+    const grouping = (await sentry.takeGrouping()).map(({ fingerprint, tags }) => ({ fingerprint, tags }));
+    assert.deepStrictEqual(grouping, [
+      {
+        fingerprint: ['elastic-proxy', 'test-site', 'redirect'],
+        tags: { site_id: 'test-site', elastic_proxy_error: 'redirect', http_status: '302' },
+      },
+      { fingerprint: ['elastic-proxy', 'test-site', 'breaker'], tags: { site_id: 'test-site' } },
+    ]);
+  });
+
+  test('ignores hits without the match field', async () => {
+    const db = mongoClient.db();
+    await db.collection('subscription').insertOne(createSubscription());
+    queryElasticProxy.mock.mockImplementation(async () => ({
+      took: 1,
+      hits: {
+        total: { value: 2 },
+        hits: [{ _source: { address: ['Test St'] } }, { _source: { publication_starts: [] } }],
+      },
+      responses: [],
+    }));
+
+    const stats = createStats();
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+    assert.strictEqual(stats.newResultsEmailsQueued, 0);
+    assert.strictEqual(await db.collection('queue').countDocuments(), 0);
+  });
+
+  test('does not search for a subscription without elastic_query', async () => {
+    const db = mongoClient.db();
+    await db.collection('subscription').insertOne(createSubscription({ elastic_query: '' }));
+
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), createStats(), false);
+
+    assert.strictEqual(queryElasticProxy.mock.callCount(), 0);
+    assert.deepStrictEqual(await sentry.take(), []);
+  });
+
+  test('reports an error that does not come from the proxy and goes on', async () => {
+    const db = mongoClient.db();
+    await db.collection('subscription').insertMany([createSubscription(), createSubscription()]);
+    queryElasticProxy.mock.mockImplementationOnce(async () => {
+      throw new TypeError('unexpected');
+    });
+    queryElasticProxy.mock.mockImplementation(async () => emptyElasticResponse());
+
+    const stats = createStats();
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+    assert.strictEqual(queryElasticProxy.mock.callCount(), 2);
+    assert.strictEqual(stats.elasticProxyFailures + stats.elasticQueriesRejected, 0);
+    assert.deepStrictEqual(await sentry.take(), ['TypeError: unexpected']);
+  });
+
+  for (const [answer, reset] of [
+    ['a successful search', async () => emptyElasticResponse()],
+    [
+      'a rejected query',
+      async () => {
+        throw rejected();
+      },
+    ],
+  ] as const) {
+    test(`${answer} resets the proxy failure count`, async () => {
+      const db = mongoClient.db();
+      const count = MAX_CONSECUTIVE_PROXY_FAILURES * 2 - 1;
+      await db.collection('subscription').insertMany(Array.from({ length: count }, () => createSubscription()));
+      queryElasticProxy.mock.mockImplementation(async () => {
+        throw redirected();
+      });
+      queryElasticProxy.mock.mockImplementationOnce(reset, MAX_CONSECUTIVE_PROXY_FAILURES - 1);
+
+      const stats = createStats();
+      await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+      assert.strictEqual(queryElasticProxy.mock.callCount(), count);
+      assert.strictEqual(stats.elasticQueriesSkipped, 0);
+      const reported = await sentry.take();
+      assert.strictEqual(reported.filter((line) => line.includes('responded 302')).length, 1);
+    });
+  }
+
+  test('reports every rejected query and goes on searching', async () => {
+    const db = mongoClient.db();
+    const count = MAX_CONSECUTIVE_PROXY_FAILURES + 1;
+    await db.collection('subscription').insertMany(Array.from({ length: count }, () => createSubscription()));
+    queryElasticProxy.mock.mockImplementation(async () => {
+      throw rejected();
+    });
+
+    const stats = createStats();
+    await buildProcessor().processSiteSubscriptions(createSiteConfig(), stats, false);
+
+    assert.strictEqual(queryElasticProxy.mock.callCount(), count);
+    assert.strictEqual(stats.elasticQueriesRejected, count);
+    assert.strictEqual(stats.elasticProxyFailures, 0);
+    assert.deepStrictEqual(await sentry.take(), Array(count).fill(`ElasticProxyError: ${rejected().message}`));
   });
 
   test('goes on with the next subscription when one fails unexpectedly', async () => {

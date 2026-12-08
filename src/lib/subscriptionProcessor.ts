@@ -7,8 +7,11 @@ import type { QueueInsertDocument } from '../types/queue.ts';
 import type { SiteConfigurationType } from '../types/siteConfig.ts';
 import { type SubscriptionCollectionType, SubscriptionStatus } from '../types/subscription.ts';
 import { ATV } from './atv.ts';
+import { ElasticProxyError, elasticProxyCaptureContext } from './elasticProxyError.ts';
 import { expiryEmail, newHitsEmail, newHitsSms, renewalSms } from './email.ts';
 import { SiteConfigurationLoader } from './siteConfigurationLoader.ts';
+
+export const MAX_CONSECUTIVE_PROXY_FAILURES = 5;
 
 export interface SubscriptionProcessorDeps {
   mongo: FastifyMongoObject & FastifyMongoNestedObject;
@@ -23,6 +26,9 @@ export interface ProcessingStats {
   expiryEmailsQueued: number;
   newResultsEmailsQueued: number;
   smsQueued: number;
+  elasticProxyFailures: number;
+  elasticQueriesRejected: number;
+  elasticQueriesSkipped: number;
 }
 
 export const isEmailActive = (sub: Partial<SubscriptionCollectionType>): boolean =>
@@ -119,6 +125,9 @@ export class SubscriptionProcessor {
       .toArray();
 
     stats.subscriptionsChecked += result.length;
+
+    let consecutiveProxyFailures = 0;
+    let proxyFailureReported = false;
 
     // Process subscriptions sequentially to avoid overwhelming the system
     await result.reduce(async (previousPromise, subscription) => {
@@ -274,11 +283,66 @@ export class SubscriptionProcessor {
           }
         }
 
-        const newHits = await this.getNewHitsFromElasticsearch(
-          subscription as SubscriptionCollectionType & { _id: ObjectId },
-          siteConfig,
-          resolvedElasticQuery,
-        );
+        if (!resolvedElasticQuery) {
+          console.error(`Subscription ${subscription._id} has no elastic_query`);
+          return;
+        }
+
+        if (consecutiveProxyFailures >= MAX_CONSECUTIVE_PROXY_FAILURES) {
+          stats.elasticQueriesSkipped++;
+          return;
+        }
+
+        const elasticQuery = Buffer.from(resolvedElasticQuery, 'base64').toString('utf-8');
+
+        let newHits: Record<string, unknown>[];
+        try {
+          newHits = await this.getNewHitsFromElasticsearch(
+            subscription as SubscriptionCollectionType & { _id: ObjectId },
+            siteConfig,
+            elasticQuery,
+          );
+          consecutiveProxyFailures = 0;
+        } catch (error) {
+          if (!(error instanceof ElasticProxyError)) {
+            throw error;
+          }
+
+          const captureContext = {
+            ...elasticProxyCaptureContext(error, siteConfig.id),
+            extra: { subscription_id: subscription._id.toString() },
+          };
+
+          if (error.kind === 'rejected') {
+            consecutiveProxyFailures = 0;
+            stats.elasticQueriesRejected++;
+            console.error(`Query ${elasticQuery} for ${subscription._id} failed:`, error);
+            Sentry.captureException(error, captureContext);
+            return;
+          }
+
+          stats.elasticProxyFailures++;
+          consecutiveProxyFailures++;
+          console.error(`Elasticsearch query for ${subscription._id} failed:`, error);
+
+          if (!proxyFailureReported) {
+            proxyFailureReported = true;
+            Sentry.captureException(error, captureContext);
+          }
+
+          if (consecutiveProxyFailures === MAX_CONSECUTIVE_PROXY_FAILURES) {
+            const message =
+              `Elasticsearch proxy failed ${consecutiveProxyFailures} times in a row for site ${siteConfig.id}, ` +
+              'skipping its remaining searches in this run';
+            console.error(message);
+            Sentry.captureMessage(message, {
+              level: 'error',
+              tags: { site_id: siteConfig.id },
+              fingerprint: ['elastic-proxy', siteConfig.id, 'breaker'],
+            });
+          }
+          return;
+        }
 
         // No new hits
         if (newHits.length === 0) {
@@ -397,43 +461,29 @@ export class SubscriptionProcessor {
   private async getNewHitsFromElasticsearch(
     subscription: WithId<SubscriptionCollectionType>,
     siteConfig: SiteConfigurationType,
-    resolvedElasticQuery?: string,
+    elasticQuery: string,
   ): Promise<Record<string, unknown>[]> {
-    if (!resolvedElasticQuery) {
-      console.error(`Subscription ${subscription._id} has no elastic_query`);
-      return [];
-    }
-
-    const elasticQuery = Buffer.from(resolvedElasticQuery, 'base64').toString('utf-8');
-
     const lastChecked: number = subscription.last_checked ? subscription.last_checked : Math.floor(Date.now() / 1000);
 
-    try {
-      const elasticResponse: ElasticProxyJsonResponseType = await this.queryElasticProxy(
-        siteConfig.elasticProxyUrl,
-        elasticQuery,
-      );
+    const elasticResponse: ElasticProxyJsonResponseType = await this.queryElasticProxy(
+      siteConfig.elasticProxyUrl,
+      elasticQuery,
+    );
 
-      const matchField = siteConfig.matchField;
+    const matchField = siteConfig.matchField;
 
-      console.info(
-        `Matched ${elasticResponse?.hits?.total?.value ?? 0} hits for ${subscription._id} from ${siteConfig.name}`,
-      );
+    console.info(
+      `Matched ${elasticResponse?.hits?.total?.value ?? 0} hits for ${subscription._id} from ${siteConfig.name}`,
+    );
 
-      return (elasticResponse?.hits?.hits ?? [])
-        .filter((hit: { _source?: Record<string, unknown> }) => {
-          const publicationStarts = hit?._source?.[matchField];
-          if (!Array.isArray(publicationStarts) || publicationStarts.length === 0) {
-            return false;
-          }
-          return (publicationStarts[0] as number) >= lastChecked;
-        })
-        .map((hit: { _source: Record<string, unknown> }) => hit._source);
-    } catch (err) {
-      console.error(`Query ${elasticQuery} for ${subscription._id} failed`);
-      Sentry.captureException(err);
-    }
-
-    return [];
+    return (elasticResponse?.hits?.hits ?? [])
+      .filter((hit: { _source?: Record<string, unknown> }) => {
+        const publicationStarts = hit?._source?.[matchField];
+        if (!Array.isArray(publicationStarts) || publicationStarts.length === 0) {
+          return false;
+        }
+        return (publicationStarts[0] as number) >= lastChecked;
+      })
+      .map((hit: { _source: Record<string, unknown> }) => hit._source);
   }
 }
