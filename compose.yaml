@@ -29,6 +29,7 @@ services:
       OIDC_ALLOWED_CLIENTS: ${OIDC_ALLOWED_CLIENTS:-helfi-etusivu-dev}
       # Sentry (optional)
       SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-local}
       SENTRY_RELEASE: ${SENTRY_RELEASE:-}
       # ATV
       ATV_API_KEY: ${ATV_API_KEY}
