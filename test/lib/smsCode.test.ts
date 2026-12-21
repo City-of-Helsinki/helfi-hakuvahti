@@ -70,6 +70,18 @@ describe('verifySmsCode', () => {
     assert.strictEqual(verifySmsCode(SECRET, code), true);
   });
 
+  test('accepts code from two time windows ago', () => {
+    const step = Math.floor(Date.now() / TIME_WINDOW_MS) - 2;
+    const code = generateSmsCode(SECRET, step);
+    assert.strictEqual(verifySmsCode(SECRET, code), true);
+  });
+
+  test('rejects code from three time windows ago', () => {
+    const step = Math.floor(Date.now() / TIME_WINDOW_MS) - 3;
+    const code = generateSmsCode(SECRET, step);
+    assert.strictEqual(verifySmsCode(SECRET, code), false);
+  });
+
   test('rejects wrong code', () => {
     assert.strictEqual(verifySmsCode(SECRET, '000000'), false);
   });
