@@ -36,11 +36,12 @@ export function generateSmsCode(secret: string, timeStep?: number): string {
 
 /**
  * Verify a 6-digit code against a secret.
- * Accepts the current and the previous time window for tolerance.
+ * Accepts the current and the two previous time windows, so a code stays
+ * valid for at least 60 minutes, as the SMS promises.
  */
 export function verifySmsCode(secret: string, code: string): boolean {
   const currentStep = Math.floor(Date.now() / TIME_WINDOW_MS);
-  return code === generateSmsCode(secret, currentStep) || code === generateSmsCode(secret, currentStep - 1);
+  return [0, 1, 2].some((offset) => code === generateSmsCode(secret, currentStep - offset));
 }
 
 /**
